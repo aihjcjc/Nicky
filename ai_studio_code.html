@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>简易期权定价器</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root { --primary: #2563eb; --bg: #f8fafc; --card: #ffffff; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; }
+        .card { background: var(--card); border-radius: 12px; padding: 20px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        h1 { font-size: 1.5rem; text-align: center; color: var(--primary); margin-bottom: 20px; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: 500; font-size: 0.9rem; }
+        input, select { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 1rem; box-sizing: border-box; }
+        button { width: 100%; background: var(--primary); color: white; border: none; padding: 12px; border-radius: 8px; font-size: 1rem; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        button:active { transform: scale(0.98); background: #1d4ed8; }
+        .result-box { text-align: center; margin-top: 10px; padding: 15px; background: #eff6ff; border-radius: 8px; border: 1px solid #bfdbfe; }
+        .price-tag { font-size: 2rem; font-weight: bold; color: var(--primary); }
+        .greeks { display: flex; justify-content: space-around; margin-top: 10px; font-size: 0.85rem; color: #666; }
+        .chart-container { position: relative; height: 250px; width: 100%; }
+        .note { font-size: 0.8rem; color: #888; text-align: center; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="card">
+        <h1>📈 期权定价工具</h1>
+        
+        <div class="form-group">
+            <label>定价模型</label>
+            <select id="model">
+                <option value="bs">Black-Scholes (公式法)</option>
+                <option value="mc">蒙特卡罗模拟 (Monte Carlo)</option>
+                <option value="bt">二叉树 (Binomial)</option>
+            </select>
+        </div>
+
+        <div class="form-group" style="display:flex; gap:10px;">
+            <div style="flex:1">
+                <label>期权类型</label>
+                <select id="type">
+                    <option value="call">看涨 (Call)</option>
+                    <option value="put">看跌 (Put)</option>
+                </select>
+            </div>
+            <div style="flex:1">
+                <label>标的价格 (S)</label>
+                <input type="number" id="S" value="100">
+            </div>
+        </div>
+
+        <div class="form-group" style="display:flex; gap:10px;">
+            <div style="flex:1">
+                <label>行权价 (K)</label>
+                <input type="number" id="K" value="100">
+            </div>
+            <div style="flex:1">
+                <label>波动率 (σ)</label>
+                <input type="number" id="sigma" value="0.2" step="0.01">
+            </div>
+        </div>
+
+        <div class="form-group" style="display:flex; gap:10px;">
+            <div style="flex:1">
+                <label>无风险利率 (r)</label>
+                <input type="number" id="r" value="0.05" step="0.01">
+            </div>
+            <div style="flex:1">
+                <label>期限(年) (T)</label>
+                <input type="number" id="T" value="1" step="0.1">
+            </div>
+        </div>
+
+        <button onclick="calculate()">开始计算</button>
+    </div>
+
+    <div class="card" id="resultCard" style="display:none;">
+        <div class="result-box">
+            <div>理论价格</div>
+            <div class="price-tag" id="priceResult">--</div>
+            <div class="greeks" id="greeksResult">
+                <!-- Greeks go here -->
+            </div>
+        </div>
+        <div style="margin-top: 20px;">
+            <canvas id="myChart"></canvas>
+        </div>
+    </div>
+    
+    <div class="note">适用于移动端与桌面端 • 纯本地计算</div>
+</div>
+
+<script>
+    // --- 数学工具函数 ---
+    function cdf(x) {
+        var mean = 0; var std = 1;
+        var x = (x - mean) / std;
+        var t = 1 / (1 + .2316419 * Math.abs(x));
+        var d = .3989423 * Math.exp(-x * x / 2);
+        var prob = d * t * (.3193815 + t * (-.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+        if (x > 0) prob = 1 - prob;
+        return prob;
+    }
+
+    function pdf(x) {
+        return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+    }
+
+    function randn_bm() {
+        let u = 0, v = 0;
+        while(u === 0) u = Math.random();
+        while(v === 0) v = Math.random();
+        return Math.sqrt( -2.0 * Math.log( u ) ) * Math.cos( 2.0 * Math.PI * v );
+    }
+
+    // --- 定价逻辑 ---
+    function calculateBS(S, K, T, r, sigma, type) {
+        let d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
+        let d2 = d1 - sigma * Math.sqrt(T);
+        let price = 0, delta = 0;
+
+        if (type === 'call') {
+            price = S * cdf(d1) - K * Math.exp(-r * T) * cdf(d2);
+            delta = cdf(d1);
+        } else {
+            price = K * Math.exp(-r * T) * cdf(-d2) - S * cdf(-d1);
+            delta = cdf(d1) - 1;
+        }
+        
+        let gamma = pdf(d1) / (S * sigma * Math.sqrt(T));
+        let vega = S * pdf(d1) * Math.sqrt(T) / 100; 
+        
+        return { price, delta, gamma, vega };
+    }
+
+    function calculateMC(S, K, T, r, sigma, type) {
+        let sims = 5000;
+        let sum_payoff = 0;
+        for(let i=0; i<sims; i++) {
+            let ST = S * Math.exp((r - 0.5 * sigma*sigma)*T + sigma*Math.sqrt(T)*randn_bm());
+            let payoff = type === 'call' ? Math.max(ST - K, 0) : Math.max(K - ST, 0);
+            sum_payoff += payoff;
+        }
+        let price = Math.exp(-r * T) * (sum_payoff / sims);
+        return { price, delta: null, gamma: null, vega: null };
+    }
+
+    function calculateBinomial(S, K, T, r, sigma, type) {
+        let steps = 50;
+        let dt = T / steps;
+        let u = Math.exp(sigma * Math.sqrt(dt));
+        let d = 1/u;
+        let p = (Math.exp(r*dt) - d) / (u - d);
+        
+        let prices = [];
+        for(let i=0; i<=steps; i++) prices.push(0); // init array
+
+        // Terminal values
+        for(let i=0; i<=steps; i++) {
+            let ST = S * Math.pow(u, steps-i) * Math.pow(d, i);
+            prices[i] = type === 'call' ? Math.max(ST-K, 0) : Math.max(K-ST, 0);
+        }
+
+        // Backward induction
+        for(let j=steps-1; j>=0; j--) {
+            for(let i=0; i<=j; i++) {
+                prices[i] = Math.exp(-r*dt) * (p * prices[i] + (1-p) * prices[i+1]);
+            }
+        }
+        return { price: prices[0], delta: null, gamma: null, vega: null };
+    }
+
+    // --- 主交互逻辑 ---
+    let chartInstance = null;
+
+    function calculate() {
+        const S = parseFloat(document.getElementById('S').value);
+        const K = parseFloat(document.getElementById('K').value);
+        const T = parseFloat(document.getElementById('T').value);
+        const r = parseFloat(document.getElementById('r').value);
+        const sigma = parseFloat(document.getElementById('sigma').value);
+        const type = document.getElementById('type').value;
+        const model = document.getElementById('model').value;
+
+        let res = {};
+        
+        if (model === 'bs') res = calculateBS(S, K, T, r, sigma, type);
+        else if (model === 'mc') res = calculateMC(S, K, T, r, sigma, type);
+        else if (model === 'bt') res = calculateBinomial(S, K, T, r, sigma, type);
+
+        document.getElementById('resultCard').style.display = 'block';
+        document.getElementById('priceResult').innerText = res.price.toFixed(4);
+
+        let greekHtml = '';
+        if (res.delta !== null) {
+            greekHtml = `<span>Δ ${res.delta.toFixed(3)}</span>
+                         <span>Γ ${res.gamma.toFixed(3)}</span>
+                         <span>ν ${res.vega.toFixed(3)}</span>`;
+        } else {
+            greekHtml = `<span>(仅 BS 模型显示 Greeks)</span>`;
+        }
+        document.getElementById('greeksResult').innerHTML = greekHtml;
+
+        updateChart(S, K, type);
+    }
+
+    function updateChart(S, K, type) {
+        const ctx = document.getElementById('myChart').getContext('2d');
+        
+        // 生成价格范围数据用于画图
+        let labels = [];
+        let data = [];
+        let range = S * 0.5;
+        let start = Math.max(0, S - range);
+        let end = S + range;
+        let step = (end - start) / 20;
+
+        for(let p = start; p <= end; p += step) {
+            labels.push(p.toFixed(1));
+            // 简单的到期损益图 (Payoff at Expiry)
+            let payoff = type === 'call' ? Math.max(p - K, 0) : Math.max(K - p, 0);
+            data.push(payoff);
+        }
+
+        if (chartInstance) chartInstance.destroy();
+
+        chartInstance = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: '到期损益图 (Payoff)',
+                    data: data,
+                    borderColor: '#2563eb',
+                    backgroundColor: 'rgba(37, 99, 235, 0.1)',
+                    fill: true,
+                    tension: 0.1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false }, title: { display: true, text: "到期损益模拟" } },
+                scales: { y: { beginAtZero: true } }
+            }
+        });
+    }
+</script>
+
+</body>
+</html>
